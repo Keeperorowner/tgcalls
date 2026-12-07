@@ -55,6 +55,7 @@ GroupOpusDnnWeights UsableOrNull(GroupOpusDnnWeights weights) {
 // weights only.
 struct DredEncoderMode {
     int fixedPacketLossPercent = 0;
+    int fixedBitrateBps = kGroupDredBitrateBps;
     bool adaptive = false;
 };
 
@@ -65,6 +66,7 @@ public:
     _dredFixedPacketLossPercent(mode.adaptive ? 0 : groupDredFixedPacketLossPercent(mode.fixedPacketLossPercent,
                                                                                     _weights != nullptr)),
     _dredAdaptive(mode.adaptive && groupOpusDredAvailable() && _weights != nullptr),
+    _dredBitrateBps(mode.fixedBitrateBps),
     _inner(includeL16 ? webrtc::CreateAudioEncoderFactory<webrtc::AudioEncoderOpus, webrtc::AudioEncoderL16>()
                       : webrtc::CreateAudioEncoderFactory<webrtc::AudioEncoderOpus>()) {
     }
@@ -88,7 +90,7 @@ public:
                 if (!_dredAdaptive) {
                     config->fixed_packet_loss_percent = _dredFixedPacketLossPercent;
                     config->fec_enabled = false;
-                    config->bitrate_bps = kGroupDredBitrateBps;
+                    config->bitrate_bps = _dredBitrateBps;
                 }
                 return webrtc::AudioEncoderOpus::MakeAudioEncoder(env, *config, options);
             }
@@ -101,6 +103,7 @@ private:
     const GroupOpusDnnWeights _weights;
     const int _dredFixedPacketLossPercent;
     const bool _dredAdaptive;
+    const int _dredBitrateBps;
     const webrtc::scoped_refptr<webrtc::AudioEncoderFactory> _inner;
 };
 
@@ -167,9 +170,11 @@ bool groupDredReceiveEnabled(bool requested, bool weightsUsable) {
 
 webrtc::scoped_refptr<webrtc::AudioEncoderFactory> CreateGroupAudioEncoderFactory(int dredFixedPacketLossPercent,
                                                                                   GroupOpusDnnWeights weights,
-                                                                                  bool includeL16) {
+                                                                                  bool includeL16,
+                                                                                  int dredBitrateBps) {
     return webrtc::make_ref_counted<GroupAudioEncoderFactory>(
-        DredEncoderMode{.fixedPacketLossPercent = dredFixedPacketLossPercent}, std::move(weights), includeL16);
+        DredEncoderMode{.fixedPacketLossPercent = dredFixedPacketLossPercent, .fixedBitrateBps = dredBitrateBps},
+        std::move(weights), includeL16);
 }
 
 webrtc::scoped_refptr<webrtc::AudioDecoderFactory> CreateGroupAudioDecoderFactory(GroupOpusDnnWeights weights,

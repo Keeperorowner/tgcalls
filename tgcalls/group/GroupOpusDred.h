@@ -49,10 +49,11 @@ bool groupDredReceiveEnabled(bool requested, bool weightsUsable);
 
 // The group engines' audio encoder factory: Opus (and L16 when asked), as webrtc::CreateAudioEncoderFactory<...>;
 // with `dredFixedPacketLossPercent` > 0 (clamped to 100) and usable `weights` every Opus encoder gets 1 s of DRED,
-// that fixed loss figure, kGroupDredBitrateBps and no in-band FEC.
+// that fixed loss figure, the configured DRED bitrate and no in-band FEC.
 webrtc::scoped_refptr<webrtc::AudioEncoderFactory> CreateGroupAudioEncoderFactory(int dredFixedPacketLossPercent,
                                                                                   GroupOpusDnnWeights weights,
-                                                                                  bool includeL16);
+                                                                                  bool includeL16,
+                                                                                  int dredBitrateBps = kGroupDredBitrateBps);
 
 // The group engines' audio decoder factory: Opus (and L16 when asked), as webrtc::CreateAudioDecoderFactory<...>,
 // whose Opus decoders get usable `weights` (they rebuild from DRED only with WebRTC-Audio-OpusDred).

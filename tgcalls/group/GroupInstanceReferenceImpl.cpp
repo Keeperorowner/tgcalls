@@ -553,6 +553,7 @@ public:
         , _onMutedSpeechActivityDetected(std::move(descriptor.onMutedSpeechActivityDetected))
         , _requestMediaChannelDescriptions(std::move(descriptor.requestMediaChannelDescriptions))
         , _outgoingAudioBitrateKbit(descriptor.outgoingAudioBitrateKbit)
+        , _customAudioBitrateBps(descriptor.outgoingAudioBitrateKbit != 32 ? descriptor.outgoingAudioBitrateKbit * 1000 : 0)
         , _dredFixedPacketLossPercent(groupDredFixedPacketLossPercent(descriptor.dredFixedPacketLossPercent,
                                                                       groupOpusDnnWeightsUsable(descriptor.opusDnnWeights)))
         , _dredReceiveEnabled(groupDredReceiveEnabled(descriptor.dredReceiveEnabled,
@@ -703,7 +704,9 @@ public:
         webrtc::PeerConnectionFactoryDependencies deps;
         // M159: field trials and the task queue factory live in the factory's Environment; the network thread is
         // also the worker.
-        deps.env = webrtc::CreateEnvironment(std::make_unique<GroupReferenceFieldTrials>(_iosInAppScreencast, _dredReceiveEnabled, _dredFixedPacketLossPercent > 0), std::move(taskQueueFactory));
+        deps.env = webrtc::CreateEnvironment(std::make_unique<GroupReferenceFieldTrials>(
+            _iosInAppScreencast, _dredReceiveEnabled, _dredFixedPacketLossPercent > 0, _customAudioBitrateBps),
+            std::move(taskQueueFactory));
         RTC_LOG(LS_INFO) << "GroupRef: Opus DRED "
             << groupOpusDredDescription(_dredFixedPacketLossPercent, _dredReceiveEnabled, _opusDnnWeights);
         deps.network_thread = _threads->getNetworkThread();
@@ -731,7 +734,8 @@ public:
         deps.audio_processing_builder = webrtc::CustomAudioProcessing(builder.Build(*deps.env));
 
         // Opus with the DRED weights (the decoders use them only with the receive trials on).
-        deps.audio_encoder_factory = CreateGroupAudioEncoderFactory(_dredFixedPacketLossPercent, _opusDnnWeights, false);
+        deps.audio_encoder_factory = CreateGroupAudioEncoderFactory(_dredFixedPacketLossPercent, _opusDnnWeights, false,
+            _customAudioBitrateBps > 0 ? _customAudioBitrateBps : kGroupDredBitrateBps);
         deps.audio_decoder_factory = CreateGroupAudioDecoderFactory(_opusDnnWeights, false);
 
         // As CustomImpl: preferHardwareEncoding selects the in-app screen capture's encoder
@@ -973,20 +977,14 @@ public:
         // create such a stream on.
         transceiverInit.direction = webrtc::RtpTransceiverDirection::kSendOnly;
 
+        auto &encoding = transceiverInit.send_encodings.emplace_back();
+        encoding.max_bitrate_bps = _customAudioBitrateBps > 0
+            ? _customAudioBitrateBps
+            : (_dredFixedPacketLossPercent > 0 ? kGroupDredBitrateBps : _outgoingAudioBitrateKbit * 1024);
         auto result = _peerConnection->AddTransceiver(audioTrack, transceiverInit);
         if (result.ok()) {
             _outgoingAudioTransceiver = result.value();
             _outgoingAudioTrack = audioTrack;
-
-            webrtc::RtpParameters params = _outgoingAudioTransceiver->sender()->GetParameters();
-            if (params.encodings.empty()) {
-                params.encodings.push_back(webrtc::RtpEncodingParameters());
-            }
-            // With DRED a fixed 40000 bps (WebRTC-Audio-Allocation pins it under congestion too), not the ×1024.
-            params.encodings[0].max_bitrate_bps = _dredFixedPacketLossPercent > 0
-                ? kGroupDredBitrateBps
-                : _outgoingAudioBitrateKbit * 1024;
-            _outgoingAudioTransceiver->sender()->SetParameters(params);
 
             if (_e2eEncryptDecrypt) {
                 // RtpSenderBase stores the transformer and re-applies it from
@@ -1507,6 +1505,9 @@ public:
                 // a server-produced answer ever asks for it.
                 opus.params["ptime"] = "60";
                 opus.params["maxptime"] = "120";
+                if (isFirstAudio && _customAudioBitrateBps > 0) {
+                    opus.SetParam(webrtc::kCodecParamMaxAverageBitrate, _customAudioBitrateBps);
+                }
                 audioContent->AddCodec(opus);
                 audioContent->set_rtcp_mux(true);
 
@@ -3006,6 +3007,7 @@ private:
     std::function<void(bool)> _onMutedSpeechActivityDetected;
     std::function<std::shared_ptr<RequestMediaChannelDescriptionTask>(std::vector<uint32_t> const &, std::function<void(std::vector<MediaChannelDescription> &&)>)> _requestMediaChannelDescriptions;
     int _outgoingAudioBitrateKbit = 32;
+    int _customAudioBitrateBps = 0;
     // See GroupInstanceDescriptor::dredFixedPacketLossPercent, dredReceiveEnabled, opusDnnWeights (GroupOpusDred.h).
     int _dredFixedPacketLossPercent = 0;
     bool _dredReceiveEnabled = false;

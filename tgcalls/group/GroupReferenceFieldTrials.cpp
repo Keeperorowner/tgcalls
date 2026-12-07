@@ -12,15 +12,20 @@ constexpr absl::string_view kMixedCodecSimulcast = "WebRTC-MixedCodecSimulcast";
 
 } // namespace
 
-GroupReferenceFieldTrials::GroupReferenceFieldTrials(bool iosInAppScreencast, bool dredReceive, bool dredSend) :
+GroupReferenceFieldTrials::GroupReferenceFieldTrials(bool iosInAppScreencast, bool dredReceive, bool dredSend, int customAudioBitrateBps) :
 _iosInAppScreencast(iosInAppScreencast),
 _dredReceive(dredReceive),
-_dredSend(dredSend) {
+_dredSend(dredSend),
+_customAudioBitrateBps(customAudioBitrateBps) {
 }
 
 std::string GroupReferenceFieldTrials::Lookup(absl::string_view key) const {
     if (key == kDiscardUnknownSsrcVideo || key == kMixedCodecSimulcast) {
         return "Enabled";
+    }
+    if (_customAudioBitrateBps > 0 && key == "WebRTC-Audio-Allocation") {
+        const auto bitrate = std::to_string(_customAudioBitrateBps / 1000) + "kbps";
+        return "min:" + bitrate + ",max:" + bitrate;
     }
     std::string dredValue = groupOpusDredFieldTrial(key, _dredReceive, _dredSend);
     if (!dredValue.empty()) {
@@ -39,7 +44,7 @@ std::string GroupReferenceFieldTrials::Lookup(absl::string_view key) const {
 }
 
 std::unique_ptr<webrtc::FieldTrialsView> GroupReferenceFieldTrials::CreateCopy() const {
-    return std::make_unique<GroupReferenceFieldTrials>(_iosInAppScreencast, _dredReceive, _dredSend);
+    return std::make_unique<GroupReferenceFieldTrials>(_iosInAppScreencast, _dredReceive, _dredSend, _customAudioBitrateBps);
 }
 
 } // namespace tgcalls

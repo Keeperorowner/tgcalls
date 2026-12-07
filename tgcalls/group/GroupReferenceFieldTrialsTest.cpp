@@ -1,7 +1,5 @@
 // Host test for GroupReferenceFieldTrials, the reference group engine's field trials.
-// - It answers its own keys and nothing from the process-wide trial string: the custom group engine (a ReplayKit
-//   share's, started during a reference call) and the 1:1 engines rewrite that string, which would change a running
-//   reference call's trials, and its trials at start would depend on which calls ran before.
+// - It answers its own keys regardless of changes to the process-wide trial string.
 // - An in-app screen capture's connection also answers iosScreencastFieldTrial's keys.
 // - A copy (an Environment may copy its field trials) answers the same.
 
@@ -74,6 +72,15 @@ void TestOpusDredKeys() {
     CHECK_TRUE(neither.Lookup("WebRTC-Audio-Allocation").empty());
 }
 
+void TestCustomBitrateIsScopedAndOverridesDredAllocation() {
+    tgcalls::GroupReferenceFieldTrials custom(false, true, true, 320000);
+    tgcalls::GroupReferenceFieldTrials standard(false, true, true);
+    CHECK_TRUE(custom.Lookup("WebRTC-Audio-Allocation") == "min:320kbps,max:320kbps");
+    CHECK_TRUE(custom.CreateCopy()->Lookup("WebRTC-Audio-Allocation") == "min:320kbps,max:320kbps");
+    CHECK_TRUE(custom.Lookup("WebRTC-Audio-OpusDred") == "Enabled");
+    CHECK_TRUE(standard.Lookup("WebRTC-Audio-Allocation") == "min:40kbps,max:40kbps");
+}
+
 }  // namespace
 
 int main() {
@@ -81,6 +88,7 @@ int main() {
     TestItsOwnKeysAreOn();
     TestAnInAppScreenCaptureAnswersItsProbingKey();
     TestOpusDredKeys();
+    TestCustomBitrateIsScopedAndOverridesDredAllocation();
     if (g_failures != 0) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;
