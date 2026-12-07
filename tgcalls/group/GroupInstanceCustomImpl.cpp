@@ -1044,6 +1044,8 @@ GroupLevelValue mappedAudioLevel(GroupLevelValue const &value) {
 
 } // namespace
 
+int GroupInstanceCustomImpl::customAudioBitrate = 0;
+
 class GroupInstanceCustomInternal : public std::enable_shared_from_this<GroupInstanceCustomInternal> {
 public:
     GroupInstanceCustomInternal(GroupInstanceDescriptor &&descriptor, std::shared_ptr<Threads> threads) :
@@ -1063,11 +1065,13 @@ public:
     _getVideoSource(descriptor.getVideoSource),
     _disableIncomingChannels(descriptor.disableIncomingChannels),
     _useDummyChannel(descriptor.useDummyChannel),
-    // With DRED a fixed 40 kbit/s (GroupOpusDred.h), whatever the app asks; no DRED without usable weights.
-    _outgoingAudioBitrateKbit(groupDredFixedPacketLossPercent(descriptor.dredFixedPacketLossPercent,
-                                                              groupOpusDnnWeightsUsable(descriptor.opusDnnWeights)) > 0
-                                  ? kGroupDredBitrateBps / 1000
-                                  : descriptor.outgoingAudioBitrateKbit),
+    // With DRED a fixed 40 kbit/s (GroupOpusDred.h), unless a custom outgoing audio bitrate is set.
+    _outgoingAudioBitrateKbit(descriptor.outgoingAudioBitrateKbit != 32
+                                  ? descriptor.outgoingAudioBitrateKbit
+                                  : (groupDredFixedPacketLossPercent(descriptor.dredFixedPacketLossPercent,
+                                                                     groupOpusDnnWeightsUsable(descriptor.opusDnnWeights)) > 0
+                                         ? kGroupDredBitrateBps / 1000
+                                         : descriptor.outgoingAudioBitrateKbit)),
     _dredFixedPacketLossPercent(groupDredFixedPacketLossPercent(descriptor.dredFixedPacketLossPercent,
                                                                 groupOpusDnnWeightsUsable(descriptor.opusDnnWeights))),
     _dredReceiveEnabled(groupDredReceiveEnabled(descriptor.dredReceiveEnabled,
@@ -1096,7 +1100,9 @@ public:
     _initialOutputDeviceId(std::move(descriptor.initialOutputDeviceId)),
     _missingPacketBuffer(50),
     _onMutedSpeechActivityDetected(std::move(descriptor.onMutedSpeechActivityDetected)) {
+        RTC_LOG(LS_INFO) << "Init GroupInstanceCustomImpl with audio bitrate " << _outgoingAudioBitrateKbit << "kbps";
         assert(_threads->getMediaThread()->IsCurrent());
+        GroupInstanceCustomImpl::customAudioBitrate = _outgoingAudioBitrateKbit * 1000;
 
         _threads->getWorkerThread()->BlockingCall([this] {
             _workerThreadSafery = webrtc::PendingTaskSafetyFlag::Create();
@@ -1127,6 +1133,8 @@ public:
     }
 
     ~GroupInstanceCustomInternal() {
+        RTC_LOG(LS_WARNING) << "~GroupInstanceCustomInternal, reset customAudioBitrate to zero";
+        GroupInstanceCustomImpl::customAudioBitrate = 0;
         // A later screen share no longer takes this connection's DRED trials (groupCustomEngineFieldTrialsForConnection).
         groupCustomEngineMainConnectionEnded(_mainConnectionTrialsToken);
 
@@ -1163,9 +1171,26 @@ public:
         // The audio allocation, DiscardPacketsWithUnknownSsrc, MixedCodecSimulcast (the screen share's Top mode) and,
         // with Opus DRED, its receive trials and a 40 kbit/s allocation: groupCustomEngineFieldTrials.
         // A screen share's connection keeps the call's DRED trials (groupCustomEngineFieldTrialsForConnection).
-        webrtc::DeprecatedGlobalFieldTrials::Set(groupCustomEngineFieldTrialsForConnection(
+        const char *baseFieldTrials = groupCustomEngineFieldTrialsForConnection(
             _videoContentType == VideoContentType::Screencast, _dredReceiveEnabled, _dredFixedPacketLossPercent > 0,
-            &_mainConnectionTrialsToken));
+            &_mainConnectionTrialsToken);
+        if (_outgoingAudioBitrateKbit != 32 && _outgoingAudioBitrateKbit != (kGroupDredBitrateBps / 1000)) {
+            _customFieldTrials = baseFieldTrials;
+            const std::string prefix = "WebRTC-Audio-Allocation/";
+            const auto pos = _customFieldTrials.find(prefix);
+            if (pos != std::string::npos) {
+                const auto end = _customFieldTrials.find('/', pos + prefix.size());
+                if (end != std::string::npos) {
+                    _customFieldTrials.replace(
+                        pos + prefix.size(),
+                        end - (pos + prefix.size()),
+                        "min:" + std::to_string(_outgoingAudioBitrateKbit) + "kbps,max:" + std::to_string(_outgoingAudioBitrateKbit) + "kbps");
+                }
+            }
+            webrtc::DeprecatedGlobalFieldTrials::Set(_customFieldTrials.c_str());
+        } else {
+            webrtc::DeprecatedGlobalFieldTrials::Set(baseFieldTrials);
+        }
         RTC_LOG(LS_INFO) << "GroupInstanceCustomImpl: Opus DRED "
             << groupOpusDredDescription(_dredFixedPacketLossPercent, _dredReceiveEnabled, _opusDnnWeights);
 
@@ -1961,10 +1986,10 @@ public:
             _outgoingAudioChannel->SetRtpTransport(_rtpTransport);
         });
 
-        const uint8_t opusMinBitrateKbps = _outgoingAudioBitrateKbit;
-        const uint8_t opusMaxBitrateKbps = _outgoingAudioBitrateKbit;
-        const uint8_t opusStartBitrateKbps = _outgoingAudioBitrateKbit;
-        const uint8_t opusPTimeMs = 120;
+        const int opusMinBitrateKbps = _outgoingAudioBitrateKbit;
+        const int opusMaxBitrateKbps = _outgoingAudioBitrateKbit;
+        const int opusStartBitrateKbps = _outgoingAudioBitrateKbit;
+        const uint8_t opusPTimeMs = _outgoingAudioBitrateKbit == 32 ? 120 : 10;
 
         webrtc::Codec opusCodec = webrtc::CreateAudioCodec(111, "opus", 48000, 2);
         opusCodec.AddFeedbackParam(webrtc::FeedbackParam(webrtc::kRtcpFbParamTransportCc));
@@ -2425,11 +2450,11 @@ public:
                 preferences.max_bitrate_bps = std::max(preferences.min_bitrate_bps, (1020 + 32) * 1000);
             }
         } else {
-            preferences.min_bitrate_bps = 32000;
+            preferences.min_bitrate_bps = _outgoingAudioBitrateKbit * 1024;
             if (resetStartBitrate) {
-                preferences.start_bitrate_bps = 32000;
+                preferences.start_bitrate_bps = _outgoingAudioBitrateKbit * 1024;
             }
-            preferences.max_bitrate_bps = 32000;
+            preferences.max_bitrate_bps = _outgoingAudioBitrateKbit * 1024;
         }
 
         settings.min_bitrate_bps = preferences.min_bitrate_bps;
@@ -3541,6 +3566,7 @@ private:
     bool _disableIncomingChannels = false;
     bool _useDummyChannel{true};
     int _outgoingAudioBitrateKbit{32};
+    std::string _customFieldTrials;
     // See GroupInstanceDescriptor::dredFixedPacketLossPercent, dredReceiveEnabled, opusDnnWeights (GroupOpusDred.h).
     int _dredFixedPacketLossPercent{0};
     bool _dredReceiveEnabled{false};
